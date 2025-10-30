@@ -111,9 +111,9 @@ class AttackerProfile:
             'is_known_attacker': 0,  # Could integrate with threat intel
             'suspicious_ua': len(self.user_agents) > 3,
             'session_duration': self.get_session_duration(),
-            'sql_injection_attempts': self.attack_patterns['sql_injection'],
-            'xss_attempts': self.attack_patterns['xss'],
-            'path_traversal_attempts': self.attack_patterns['path_traversal'],
+            'sql_injection_attempts': self.attack_patterns.get('sql_injection', 0),
+            'xss_attempts': self.attack_patterns.get('xss', 0),
+            'path_traversal_attempts': self.attack_patterns.get('path_traversal', 0),
             'brute_force_detected': self.is_brute_force(),
             'credential_stuffing': self.failed_login_count > 10,
         }
@@ -236,23 +236,11 @@ class HoneypotRL:
         
         Returns: dict with response instructions
         """
-        # Bypass trusted local traffic (e.g., curl to 127.0.0.1)
+        # Trusted local traffic check (do not early-return; just remember)
         try:
-            if self.trusted_ip_check(ip):
-                # Still log a benign decision so monitors update
-                if ip not in self.attacker_profiles:
-                    self.attacker_profiles[ip] = AttackerProfile(ip)
-                profile = self.attacker_profiles[ip]
-                action = 0  # observe
-                response = self.response_handlers[action](ip, profile, data)
-                outcome = self._evaluate_outcome(action, profile, response)
-                reward = self.agent.calculate_reward(action, outcome)
-                self._log_decision(ip, action, reward, profile, outcome)
-                profile.current_action = action
-                profile.action_history.append((time.time(), action))
-                return response
+            is_trusted = self.trusted_ip_check(ip)
         except Exception:
-            pass
+            is_trusted = False
 
         # Check if IP is blocked
         if ip in self.blocked_ips:
@@ -297,6 +285,21 @@ class HoneypotRL:
              print(f"[DEMO INFO] IP {ip} is NOT clean. Attack patterns found: {list(profile.attack_patterns.keys())}")
         elif not is_first_request:
              print(f"[DEMO INFO] IP {ip} is on request #{profile.request_count}. Letting agent decide.")
+        
+        # High request-rate heuristic: force rate limiting
+        rate = profile.get_request_rate()
+        try:
+            RATE_LIMIT_THRESHOLD = 30.0
+        except Exception:
+            RATE_LIMIT_THRESHOLD = 30.0
+        if profile.request_count >= 2 and rate > RATE_LIMIT_THRESHOLD:
+            print(f"[DEMO INFO] High request rate from {ip}: {rate:.1f} rpm. Forcing action 4 (rate_limit).")
+            action = 4  # rate_limit
+
+        # Trusted IPs should not be blocked/tarpitted; downgrade those actions
+        if is_trusted and action in (5, 6):
+            action = 4 if rate > (RATE_LIMIT_THRESHOLD/2) else 0
+            print(f"[DEMO INFO] Trusted IP {ip}: downgrading action to {'rate_limit' if rate > (RATE_LIMIT_THRESHOLD/2) else 'observe_silent'}.")
              
         # ----- END ROBUST DEMO FIX -----
         
@@ -329,6 +332,14 @@ class HoneypotRL:
         # Update action history
         profile.current_action = action
         profile.action_history.append((time.time(), action))
+
+        # Unconditional per-request debug line for Terminal 1 visibility
+        try:
+            rate_dbg = profile.get_request_rate()
+            action_name = self.agent.get_action_name(action)
+            print(f"[RL DEBUG] IP {ip} request #{profile.request_count} | rate={rate_dbg:.1f} rpm | action={action_name}")
+        except Exception:
+            pass
         
         return response
     
@@ -536,8 +547,9 @@ class HoneypotRL:
         # Count only truly suspicious IPs as attackers
         def _is_suspicious(p: AttackerProfile) -> bool:
             try:
+                has_patterns = sum(p.attack_patterns.values()) > 0
                 return (
-                    bool(p.attack_patterns) or
+                    has_patterns or
                     p.failed_login_count > 0 or
                     len(p.ports_accessed) > 5 or
                     p.get_request_rate() > 30
