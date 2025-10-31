@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""
-Training simulator for honeypot DDQN agent
-Simulates various attack scenarios for offline training
-"""
-
 import numpy as np
 import random
 import json
@@ -16,7 +11,6 @@ from ddqn_agent import HoneypotDDQNAgent, HoneypotState
 
 
 class AttackScenario:
-    """Simulates different types of attack scenarios"""
     
     SCENARIOS = {
         'reconnaissance': {
@@ -76,7 +70,6 @@ class AttackScenario:
         self.detected = False
         
     def generate_state(self) -> dict:
-        """Generate simulated attacker state"""
         attacker_profile = {
             'request_rate': random.uniform(*self.config['request_rate']),
             'unique_paths': random.randint(*self.config['unique_paths']),
@@ -88,14 +81,12 @@ class AttackScenario:
             'session_duration': random.uniform(*self.config['duration']),
         }
         
-        # Initialize all attack pattern fields
         attacker_profile['sql_injection_attempts'] = 0
         attacker_profile['xss_attempts'] = 0
         attacker_profile['path_traversal_attempts'] = 0
         attacker_profile['brute_force_detected'] = 0
         attacker_profile['credential_stuffing'] = 0
         
-        # Add attack-specific patterns
         if self.type == 'sql_injection':
             attacker_profile['sql_injection_attempts'] = random.randint(5, 50)
             attacker_profile['xss_attempts'] = random.randint(0, 5)
@@ -147,10 +138,8 @@ class AttackScenario:
         attacker = state_data['attacker_profile']
         system = state_data['system_state']
         
-        # Base system load
         outcome['system_load'] = system['cpu_usage'] / 100.0
         
-        # Action-specific outcomes
         if action == 0:  # observe_silent
             outcome['data_collected'] = 0.3
             outcome['stealth_maintained'] = 0.9
@@ -212,34 +201,32 @@ class AttackScenario:
             if attacker['request_rate'] < 30:
                 outcome['resource_waste'] = 0.4  # False alarm
         
-        # Scenario-specific modifications
         if self.type == 'reconnaissance':
-            if action in [0, 1]:  # Observing is good for recon
+            if action in [0, 1]:  # Observing
                 outcome['data_collected'] *= 1.5
                 outcome['threat_intelligence'] *= 1.3
                 
         elif self.type == 'brute_force':
-            if action in [4, 5, 6]:  # Blocking is effective
+            if action in [4, 5, 6]:  # Blocking
                 outcome['attack_prevented'] *= 1.5
-            if action in [2, 3]:  # Engagement can reveal it's a honeypot
+            if action in [2, 3]:  # DONT ENGAGE
                 outcome['detection_evasion'] *= 1.5
                 
         elif self.type == 'stealth_exfiltration':
-            if action == 0:  # Silent observation is best
+            if action == 0:  # Silent observation
                 outcome['data_collected'] *= 1.8
                 outcome['stealth_maintained'] = 1.0
-            elif action in [5, 8]:  # Blocking alerts attacker
+            elif action in [5, 8]:  # Blocking alerts
                 outcome['detection_evasion'] = 1.0
                 
         elif self.type == 'ddos':
-            if action in [5, 6]:  # Must block DDoS
+            if action in [5, 6]:  #block DDoS
                 outcome['attack_prevented'] = 1.0
                 outcome['system_load'] *= 0.5  # Reduces load
             else:
                 outcome['system_load'] *= 2.0  # System overload
                 outcome['resource_waste'] = 1.0
         
-        # Detection penalty
         if outcome['detection_evasion'] > 0:
             self.detected = True
         
@@ -249,15 +236,12 @@ class AttackScenario:
         """Check if episode should terminate"""
         self.step_count += 1
         
-        # End if detected with high confidence
         if self.detected and random.random() < 0.7:
             return True
-        
-        # End after reasonable duration
+
         if self.step_count > 50:
             return True
-            
-        # Random early termination
+
         if random.random() < 0.02:
             return True
             
@@ -265,7 +249,6 @@ class AttackScenario:
 
 
 class HoneypotSimulator:
-    """Simulates honeypot environment for training"""
     
     def __init__(self):
         self.current_scenario = None
@@ -273,11 +256,9 @@ class HoneypotSimulator:
         
     def reset(self) -> Tuple[np.ndarray, str]:
         """Reset environment and return initial state"""
-        # Choose random scenario
         scenario_type = random.choice(list(AttackScenario.SCENARIOS.keys()))
         self.current_scenario = AttackScenario(scenario_type)
         
-        # Generate initial state
         state_data = self.current_scenario.generate_state()
         state_vector = HoneypotState.extract_features(
             state_data['attacker_profile'],
@@ -294,20 +275,11 @@ class HoneypotSimulator:
         """
         if self.current_scenario is None:
             raise RuntimeError("Environment not initialized. Call reset() first.")
-        
-        # Generate current state
+            
         state_data = self.current_scenario.generate_state()
-        
-        # Calculate outcome
         outcome = self.current_scenario.calculate_outcome(action, state_data)
-        
-        # Calculate reward
         reward = self._calculate_reward(action, outcome)
-        
-        # Check if terminal
         done = self.current_scenario.is_terminal()
-        
-        # Generate next state
         next_state_data = self.current_scenario.generate_state()
         next_state = HoneypotState.extract_features(
             next_state_data['attacker_profile'],
@@ -327,15 +299,13 @@ class HoneypotSimulator:
         """Calculate reward from outcome"""
         reward = 0.0
         
-        # Positive rewards
         reward += outcome['data_collected'] * 10.0
         reward += outcome['attacker_time_wasted'] * 8.0
         reward += outcome['attack_prevented'] * 15.0
         reward += outcome['threat_intelligence'] * 12.0
         reward += outcome['deception_successful'] * 20.0
         reward += outcome['stealth_maintained'] * 5.0
-        
-        # Negative penalties
+
         reward -= outcome['system_load'] * 5.0
         reward -= outcome['detection_evasion'] * 50.0
         reward -= outcome['resource_waste'] * 3.0
@@ -344,15 +314,11 @@ class HoneypotSimulator:
 
 
 def train_honeypot_agent(episodes: int = 5000, checkpoint_dir: str = 'checkpoints'):
-    """Train DDQN agent on simulated honeypot scenarios"""
     
     os.makedirs(checkpoint_dir, exist_ok=True)
-    
-    # Initialize
     simulator = HoneypotSimulator()
     agent = HoneypotDDQNAgent()
     
-    # Training metrics
     episode_rewards = []
     episode_lengths = []
     scenario_performance = {s: [] for s in AttackScenario.SCENARIOS.keys()}
@@ -366,23 +332,17 @@ def train_honeypot_agent(episodes: int = 5000, checkpoint_dir: str = 'checkpoint
         episode_length = 0
         
         while True:
-            # Select and execute action
             action = agent.select_action(state)
             next_state, reward, done, info = simulator.step(action)
-            
-            # Store experience
             agent.store_experience(state, action, reward, next_state, done)
-            
-            # Train
             if len(agent.memory) >= agent.batch_size:
                 loss = agent.train_step()
-            
-            # Update metrics
+     
             episode_reward += reward
             episode_length += 1
             agent.steps += 1
             
-            # Update target network
+
             if agent.steps % agent.target_update == 0:
                 agent.update_target_network()
             
@@ -390,15 +350,11 @@ def train_honeypot_agent(episodes: int = 5000, checkpoint_dir: str = 'checkpoint
             
             if done:
                 break
-        
-        # Episode complete
         agent.decay_epsilon()
         agent.episode += 1
         episode_rewards.append(episode_reward)
         episode_lengths.append(episode_length)
         scenario_performance[scenario_type].append(episode_reward)
-        
-        # Logging
         if (episode + 1) % 100 == 0:
             avg_reward = np.mean(episode_rewards[-100:])
             avg_length = np.mean(episode_lengths[-100:])
@@ -409,7 +365,6 @@ def train_honeypot_agent(episodes: int = 5000, checkpoint_dir: str = 'checkpoint
             print(f"Epsilon: {agent.epsilon:.4f}")
             print(f"Memory Size: {len(agent.memory)}")
             
-            # Scenario breakdown
             print("\nPerformance by Scenario (last 100):")
             for scenario, rewards in scenario_performance.items():
                 if len(rewards) > 0:
@@ -417,17 +372,14 @@ def train_honeypot_agent(episodes: int = 5000, checkpoint_dir: str = 'checkpoint
                     if recent:
                         print(f"  {scenario}: {np.mean(recent):.2f}")
         
-        # Checkpoint
         if (episode + 1) % 500 == 0:
             checkpoint_path = os.path.join(checkpoint_dir, f'agent_ep{episode+1}.pt')
             agent.save_checkpoint(checkpoint_path)
             print(f"Checkpoint saved: {checkpoint_path}")
     
-    # Final save
     final_path = os.path.join(checkpoint_dir, 'agent_final.pt')
     agent.save_checkpoint(final_path)
     
-    # Plot training curves
     plot_training_results(episode_rewards, episode_lengths, scenario_performance, checkpoint_dir)
     
     return agent
@@ -438,7 +390,6 @@ def plot_training_results(episode_rewards, episode_lengths, scenario_performance
     
     fig, axes = plt.subplots(2, 2, figsize=(15, 10))
     
-    # Rewards over time
     ax = axes[0, 0]
     window = 100
     if len(episode_rewards) >= window:
@@ -451,7 +402,6 @@ def plot_training_results(episode_rewards, episode_lengths, scenario_performance
     ax.set_ylabel('Reward')
     ax.grid(True)
     
-    # Episode lengths
     ax = axes[0, 1]
     if len(episode_lengths) >= window:
         smoothed = np.convolve(episode_lengths, np.ones(window)/window, mode='valid')
@@ -463,7 +413,6 @@ def plot_training_results(episode_rewards, episode_lengths, scenario_performance
     ax.set_ylabel('Steps')
     ax.grid(True)
     
-    # Scenario performance
     ax = axes[1, 0]
     for scenario, rewards in scenario_performance.items():
         if len(rewards) >= window:
@@ -475,7 +424,6 @@ def plot_training_results(episode_rewards, episode_lengths, scenario_performance
     ax.legend(fontsize=8)
     ax.grid(True)
     
-    # Final distribution
     ax = axes[1, 1]
     scenario_avgs = {s: np.mean(r[-500:]) if len(r) >= 500 else np.mean(r) 
                      for s, r in scenario_performance.items() if r}
@@ -496,7 +444,6 @@ def plot_training_results(episode_rewards, episode_lengths, scenario_performance
 
 
 def evaluate_agent(agent: HoneypotDDQNAgent, episodes: int = 100):
-    """Evaluate trained agent"""
     
     simulator = HoneypotSimulator()
     results = {scenario: [] for scenario in AttackScenario.SCENARIOS.keys()}
@@ -520,7 +467,6 @@ def evaluate_agent(agent: HoneypotDDQNAgent, episodes: int = 100):
         
         results[scenario_type].append(episode_reward)
     
-    # Print results
     print("\nEvaluation Results:")
     for scenario, rewards in results.items():
         if rewards:
