@@ -1,5 +1,5 @@
-# Honeypot Design
-import csv
+#!/usr/bin/env python3
+# Simple local honeypot: HTTP login trap, TCP listeners, ICMP echo snifferimport csv
 import os
 import socket
 import threading
@@ -589,3 +589,4 @@ def main():
 if __name__ == "__main__":
 
     main()
+
