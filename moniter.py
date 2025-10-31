@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""Real-time monitoring of RL-enhanced honeypot (robust tailing)
-- Tails logs/rl_decisions.csv and prints new entries as they appear
-- Works even if pandas is not installed
-- Handles Windows file sharing by reopening file each loop
-"""
 
 import time
 import os
 import csv
 from datetime import datetime
 from collections import Counter, deque
-
-try:
-    import pandas as pd  # optional
-except Exception:
-    pd = None
+import pandas as pd
 
 def format_row(row: dict) -> str:
     ts = row.get('timestamp', '')
@@ -45,12 +36,11 @@ def monitor():
                         printed_header = True
                     time.sleep(2)
                     continue
-
-                # Open and seek to last position (reset if file rotated/truncated)
+                    
                 size = os.path.getsize(rl_log)
                 if last_pos > size:
                     last_pos = 0
-
+                    
                 with open(rl_log, 'r', encoding='utf-8', newline='') as f:
                     f.seek(last_pos)
                     chunk = f.read()
@@ -61,20 +51,17 @@ def monitor():
                     continue
 
                 chunk = buffer_incomplete + chunk
-                lines = chunk.splitlines(True)  # keepends
+                lines = chunk.splitlines(True)
                 complete_lines = [ln for ln in lines if ln.endswith('\n') or ln.endswith('\r')]
                 buffer_incomplete = '' if len(complete_lines) == len(lines) else lines[-1]
 
-                # Parse new CSV lines
                 new_rows = []
                 reader = csv.reader(line for line in ''.join(complete_lines).splitlines())
                 for row in reader:
                     if not row:
                         continue
-                    # Skip header if present
                     if row[0].lower().startswith('timestamp'):
                         continue
-                    # Map to dict matching rl_decisions.csv header
                     try:
                         d = {
                             'timestamp': row[0],
@@ -87,7 +74,6 @@ def monitor():
                             'outcome': row[7] if len(row) > 7 else ''
                         }
                     except Exception:
-                        # Fallback: best-effort mapping
                         keys = ['timestamp','ip','action','action_name','reward','request_rate','attack_type','outcome']
                         d = dict(zip(keys, row + ['']*(len(keys)-len(row))))
                     new_rows.append(d)
@@ -99,7 +85,6 @@ def monitor():
                         print('  ' + format_row(d))
                         stats_window.append(d)
 
-                    # Stats (use pandas if available, else manual)
                     if pd is not None:
                         try:
                             df = pd.DataFrame(list(stats_window))
@@ -136,3 +121,4 @@ def monitor():
 
 if __name__ == "__main__":
     monitor()
+
