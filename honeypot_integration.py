@@ -1,27 +1,17 @@
-#!/usr/bin/env python3
-"""
-Integration module to connect DDQN Agent with Honeypot
-Provides real-time attack response and adaptive defense
-"""
-
 import csv
 import json
 import os
 import threading
 import time
+import numpy as np
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Dict, Optional
-import ipaddress
 
-import numpy as np
-
-# Import the DDQN agent
 from ddqn_agent import HoneypotDDQNAgent, HoneypotState
 
-
+#Attacker Tracker INFO
 class AttackerProfile:
-    """Tracks individual attacker behavior"""
     
     def __init__(self, ip: str):
         self.ip = ip
@@ -37,9 +27,9 @@ class AttackerProfile:
         self.attack_patterns = defaultdict(int)
         self.current_action = None
         self.action_history = []
-        
-    def update(self, event_type: str, data: dict):
-        """Update profile based on new event"""
+
+    #Update attack_patterns
+    def update(self, event_type: str, data: dict):    
         self.last_seen = time.time()
         self.request_count += 1
         self.request_timestamps.append(time.time())
@@ -57,19 +47,18 @@ class AttackerProfile:
             if len(self.ports_accessed) > 5:
                 self.attack_patterns['port_scan'] += 1
         
-        # Detect attack patterns
         self._detect_patterns(data)
     
+    #Detect patterns
     def _detect_patterns(self, data: dict):
-        """Detect common attack patterns"""
         path = data.get('path', '').lower()
         
-        # SQL injection patterns
+        # SQL injection
         sql_keywords = ['union', 'select', 'drop', 'insert', '--', 'or 1=1']
         if any(kw in path for kw in sql_keywords):
             self.attack_patterns['sql_injection'] += 1
         
-        # XSS patterns
+        # XSS
         xss_patterns = ['<script>', 'javascript:', 'onerror=', 'onload=']
         if any(pat in path for pat in xss_patterns):
             self.attack_patterns['xss'] += 1
@@ -78,13 +67,13 @@ class AttackerProfile:
         if '../' in path or '..\\' in path:
             self.attack_patterns['path_traversal'] += 1
         
-        # Command injection
+        #command injection
         cmd_patterns = ['|', ';', '`', '$(', '${']
         if any(pat in path for pat in cmd_patterns):
             self.attack_patterns['command_injection'] += 1
     
+    #requests per minute
     def get_request_rate(self) -> float:
-        """Calculate requests per minute"""
         if len(self.request_timestamps) < 2:
             return 0.0
         time_span = self.request_timestamps[-1] - self.request_timestamps[0]
@@ -111,17 +100,15 @@ class AttackerProfile:
             'is_known_attacker': 0,  # Could integrate with threat intel
             'suspicious_ua': len(self.user_agents) > 3,
             'session_duration': self.get_session_duration(),
-            'sql_injection_attempts': self.attack_patterns.get('sql_injection', 0),
-            'xss_attempts': self.attack_patterns.get('xss', 0),
-            'path_traversal_attempts': self.attack_patterns.get('path_traversal', 0),
+            'sql_injection_attempts': self.attack_patterns['sql_injection'],
+            'xss_attempts': self.attack_patterns['xss'],
+            'path_traversal_attempts': self.attack_patterns['path_traversal'],
             'brute_force_detected': self.is_brute_force(),
             'credential_stuffing': self.failed_login_count > 10,
         }
 
-
+#Monitor system state
 class SystemMonitor:
-    """Monitor system resources and state"""
-    
     def __init__(self):
         self.active_connections = 0
         self.thread_count = 0
@@ -170,10 +157,8 @@ class TimeFeatures:
             'time_since_last_attack': 0,  # Updated by HoneypotRL
         }
 
-
+#Honeypot integration
 class HoneypotRL:
-    """RL-enhanced honeypot with DDQN agent"""
-    
     def __init__(self, agent_checkpoint: Optional[str] = None, log_dir: str = 'logs'):
         self.log_dir = log_dir
         os.makedirs(log_dir, exist_ok=True)
@@ -205,11 +190,8 @@ class HoneypotRL:
         
         # Blocked IPs and rate limits
         self.blocked_ips = {}  # ip -> unblock_time
-        self.rate_limits = defaultdict(lambda: deque(maxlen=50))
+        self.rate_limits = defaultdict(lambda: deque(maxlen=10))
         self.tarpit_ips = set()
-        
-        # Trusted IPs (loopback/local)
-        self.trusted_ip_check = self._is_trusted_ip
         
         # Logging
         self.rl_log_file = os.path.join(log_dir, 'rl_decisions.csv')
@@ -219,9 +201,9 @@ class HoneypotRL:
         self.training_mode = True
         self.episode_reward = 0
         self.episode_length = 0
-        
+
+    #write to rl_log csv
     def _init_rl_log(self):
-        """Initialize RL decision log"""
         if not os.path.exists(self.rl_log_file):
             with open(self.rl_log_file, 'w', newline='') as f:
                 writer = csv.writer(f)
@@ -231,17 +213,6 @@ class HoneypotRL:
                 ])
     
     def process_event(self, event_type: str, ip: str, data: dict) -> dict:
-        """
-        Process honeypot event and determine response
-        
-        Returns: dict with response instructions
-        """
-        # Trusted local traffic check (do not early-return; just remember)
-        try:
-            is_trusted = self.trusted_ip_check(ip)
-        except Exception:
-            is_trusted = False
-
         # Check if IP is blocked
         if ip in self.blocked_ips:
             if time.time() < self.blocked_ips[ip]:
@@ -249,110 +220,49 @@ class HoneypotRL:
             else:
                 del self.blocked_ips[ip]
         
-        # Update or create attacker profile
         if ip not in self.attacker_profiles:
-            self.attacker_profiles[ip] = AttackerProfile(ip)
-        
+            self.attacker_profiles[ip] = AttackerProfile(ip
         profile = self.attacker_profiles[ip]
         profile.update(event_type, data)
-        
-        # Update system state
         self.system_monitor.update()
         self.system_monitor.active_connections = len(self.attacker_profiles)
-        
-        # Extract state for RL agent
         state = self._get_state(profile)
-        
-        # Select action using DDQN agent
         action = self.agent.select_action(state, eval_mode=not self.training_mode)
         
         
-        # ----- START ROBUST DEMO FIX (v3) -----
-        # This code will check the profile and print its logic.
-        
-        # Check if the profile is "clean" (no attack patterns found)
+        #check if the profile is clean
         is_clean = not profile.attack_patterns
-        
-        # Check if this is the very first request (we only want to override for the first-ever request)
         is_first_request = profile.request_count == 1
-        
-        # If it's the first, clean request, force the "observe" action.
         if is_first_request and is_clean:
-            # This print will show up in TERMINAL 1 (the honeypot)
             print(f"[DEMO FIX] IP {ip} is new and clean. Overriding agent's guess. Forcing action 0 (observe_silent).")
-            action = 0  # 0 = observe_silent
+            action = 0 
         elif not is_clean:
              print(f"[DEMO INFO] IP {ip} is NOT clean. Attack patterns found: {list(profile.attack_patterns.keys())}")
         elif not is_first_request:
              print(f"[DEMO INFO] IP {ip} is on request #{profile.request_count}. Letting agent decide.")
-        
-        # High request-rate heuristic: force rate limiting
-        rate = profile.get_request_rate()
-        try:
-            RATE_LIMIT_THRESHOLD = 30.0
-        except Exception:
-            RATE_LIMIT_THRESHOLD = 30.0
-        if profile.request_count >= 2 and rate > RATE_LIMIT_THRESHOLD:
-            print(f"[DEMO INFO] High request rate from {ip}: {rate:.1f} rpm. Forcing action 4 (rate_limit).")
-            action = 4  # rate_limit
 
-        # Trusted IPs should not be blocked/tarpitted; downgrade those actions
-        if is_trusted and action in (5, 6):
-            action = 4 if rate > (RATE_LIMIT_THRESHOLD/2) else 0
-            print(f"[DEMO INFO] Trusted IP {ip}: downgrading action to {'rate_limit' if rate > (RATE_LIMIT_THRESHOLD/2) else 'observe_silent'}.")
-             
-        # ----- END ROBUST DEMO FIX -----
-        
-        
         # Execute action and get response
         response = self.response_handlers[action](ip, profile, data)
-        
-        # Always evaluate outcome and reward for logging purposes
         outcome = self._evaluate_outcome(action, profile, response)
         reward = self.agent.calculate_reward(action, outcome)
         
-        # Store experience and train ONLY if in training mode
         if self.training_mode:
-            
-            # Store experience for training
             next_state = self._get_state(profile)
-            done = False  # Could be set based on session end
+            done = False
             self.agent.store_experience(state, action, reward, next_state, done)
-            
-            # Train agent
             self.agent.train_step()
-            
-            # Update metrics
             self.episode_reward += reward
             self.episode_length += 1
             
-        # ALWAYS log the decision, regardless of training mode
+        #logging decisions
         self._log_decision(ip, action, reward, profile, outcome)
         
-        # Update action history
+        #update action history
         profile.current_action = action
-        profile.action_history.append((time.time(), action))
-
-        # Unconditional per-request debug line for Terminal 1 visibility
-        try:
-            rate_dbg = profile.get_request_rate()
-            action_name = self.agent.get_action_name(action)
-            print(f"[RL DEBUG] IP {ip} request #{profile.request_count} | rate={rate_dbg:.1f} rpm | action={action_name}")
-        except Exception:
-            pass
-        
+        profile.action_history.append((time.time(), action))    
         return response
     
-    def _is_trusted_ip(self, ip: str) -> bool:
-        """Treat loopback as trusted to avoid classifying local tests as attacks."""
-        try:
-            obj = ipaddress.ip_address(ip)
-            return obj.is_loopback
-        except Exception:
-            return False
-
     def _get_state(self, profile: AttackerProfile) -> np.ndarray:
-        """Extract state vector from current situation"""
         time_features = TimeFeatures.get_features()
         time_features['time_since_last_attack'] = time.time() - self.last_attack_time
         
@@ -363,7 +273,6 @@ class HoneypotRL:
         )
     
     def _evaluate_outcome(self, action: int, profile: AttackerProfile, response: dict) -> dict:
-        """Evaluate the outcome of an action"""
         outcome = {
             'data_collected': 0.0,
             'attacker_time_wasted': 0.0,
@@ -377,36 +286,29 @@ class HoneypotRL:
             'redirected_successfully': 0.0,
         }
         
-        # Data collection
         outcome['data_collected'] = min(1.0, profile.request_count / 20)
         outcome['threat_intelligence'] = len(profile.attack_patterns) / 5
-        
-        # Time wasting
         session_minutes = profile.get_session_duration() / 60
         outcome['attacker_time_wasted'] = min(1.0, session_minutes / 30)
         
-        # Stealth (lower request rate = better stealth)
+        #request rate = better stealth
         if profile.get_request_rate() < 10:
             outcome['stealth_maintained'] = 1.0
         
-        # Deception success (for engage actions)
+        #deception success
         if action in [2, 3] and profile.request_count > 5:
             outcome['deception_successful'] = 1.0
         
-        # Attack prevention (for blocking actions)
+        #attack prevented
         if action in [4, 5, 6] and profile.is_brute_force():
             outcome['attack_prevented'] = 1.0
-        
-        # Resource usage
         if self.system_monitor.cpu_usage > 80:
             outcome['resource_waste'] = 1.0
         
         return outcome
     
-    # Response handlers
-    
+    #RESPONSE HANDLING
     def _handle_observe_silent(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Silently observe and log"""
         return {
             'action': 'observe',
             'response_type': 'minimal',
@@ -415,7 +317,6 @@ class HoneypotRL:
         }
     
     def _handle_engage_low(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Basic engagement with standard responses"""
         return {
             'action': 'engage_low',
             'response_type': 'standard',
@@ -425,7 +326,6 @@ class HoneypotRL:
         }
     
     def _handle_engage_medium(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Moderate engagement with some deception"""
         return {
             'action': 'engage_medium',
             'response_type': 'deceptive',
@@ -436,7 +336,6 @@ class HoneypotRL:
         }
     
     def _handle_engage_high(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Deep engagement with advanced deception"""
         return {
             'action': 'engage_high',
             'response_type': 'advanced_deception',
@@ -448,7 +347,6 @@ class HoneypotRL:
         }
     
     def _handle_rate_limit(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Apply rate limiting"""
         self.rate_limits[ip].append(time.time())
         
         return {
@@ -460,8 +358,7 @@ class HoneypotRL:
         }
     
     def _handle_temporary_block(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Temporarily block IP"""
-        block_duration = 300  # 5 minutes
+        block_duration = 300  
         self.blocked_ips[ip] = time.time() + block_duration
         
         return {
@@ -479,12 +376,11 @@ class HoneypotRL:
             'action': 'tarpit',
             'response_type': 'slow',
             'delay': 10.0,
-            'bandwidth_limit': 1024,  # bytes per second
+            'bandwidth_limit': 1024,
             'message': 'Tarpit activated'
         }
     
     def _handle_redirect_decoy(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Redirect to high-interaction honeypot"""
         return {
             'action': 'redirect',
             'response_type': 'redirect',
@@ -494,7 +390,6 @@ class HoneypotRL:
         }
     
     def _handle_alert_escalate(self, ip: str, profile: AttackerProfile, data: dict) -> dict:
-        """Escalate to security team"""
         alert_data = {
             'ip': ip,
             'threat_level': 'high',
@@ -502,8 +397,6 @@ class HoneypotRL:
             'request_count': profile.request_count,
             'session_duration': profile.get_session_duration(),
         }
-        
-        # In production, send to SIEM or alerting system
         print(f"[ALERT] Escalating threat from {ip}: {alert_data}")
         
         return {
@@ -544,23 +437,8 @@ class HoneypotRL:
     
     def get_statistics(self) -> dict:
         """Get current statistics"""
-        # Count only truly suspicious IPs as attackers
-        def _is_suspicious(p: AttackerProfile) -> bool:
-            try:
-                has_patterns = sum(p.attack_patterns.values()) > 0
-                return (
-                    has_patterns or
-                    p.failed_login_count > 0 or
-                    len(p.ports_accessed) > 5 or
-                    p.get_request_rate() > 30
-                )
-            except Exception:
-                return False
-
-        active_attackers = sum(1 for p in self.attacker_profiles.values() if _is_suspicious(p))
-
         return {
-            'active_attackers': active_attackers,
+            'active_attackers': len(self.attacker_profiles),
             'blocked_ips': len(self.blocked_ips),
             'tarpit_ips': len(self.tarpit_ips),
             'episode_reward': self.episode_reward,
@@ -570,14 +448,8 @@ class HoneypotRL:
         }
 
 
-# Example integration with original honeypot
 def integrate_with_honeypot():
-    """
-    Example showing how to integrate RL agent with existing honeypot
-    """
     rl_honeypot = HoneypotRL(agent_checkpoint='checkpoints/agent_latest.pt')
-    
-    # Example: Process HTTP request
     event = {
         'type': 'http_request',
         'ip': '192.168.1.100',
@@ -595,8 +467,6 @@ def integrate_with_honeypot():
     )
     
     print(f"RL Agent Decision: {response}")
-    
-    # Save agent periodically
     if rl_honeypot.episode_length % 1000 == 0:
         rl_honeypot.save_agent('checkpoints/agent_latest.pt')
     
