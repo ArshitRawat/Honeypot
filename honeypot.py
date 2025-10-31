@@ -1,8 +1,4 @@
-#!/usr/bin/env python3
-# Simple local honeypot: HTTP login trap, TCP listeners, ICMP echo sniffer
-# Windows-friendly; ICMP sniffing requires Npcap and scapy, run as Administrator.
-# ----- MODIFIED with RL Agent Hooks -----
-
+# Honeypot Design
 import csv
 import os
 import socket
@@ -12,15 +8,14 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs
 from collections import Counter, deque
 
-# ----- Config -----
+# Configuration
 BIND_IP = "0.0.0.0"
 HTTP_PORT = int(os.getenv("HONEYPOT_HTTP_PORT", "8080"))
-# Choose a mix of common ports; adjust as you like
+
 DEFAULT_TCP_PORTS = [21, 22, 23, 25, 80, 110, 143, 443, 445, 587, 993, 995, 3306, 3389, 5900, 8081, 2222, 2323]
 TCP_PORTS = [int(p) for p in os.getenv("HONEYPOT_TCP_PORTS", ",".join(map(str, DEFAULT_TCP_PORTS))).split(",") if p]
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
-# Global placeholder for the RL agent, to be injected by newhoneypot.py
 rl_honeypot = None
 
 LOGIN_CSV = os.path.join(LOG_DIR, "login_attempts.csv")
@@ -31,18 +26,17 @@ ALERTS_CSV = os.path.join(LOG_DIR, "alerts.csv")
 
 os.makedirs(LOG_DIR, exist_ok=True)
 
-# CSV locks to handle multi-thread writes safely
+
 _file_locks = {}
 _file_locks_lock = threading.Lock()
 
-# Attempt tracking for brute-force detection
-ATTEMPT_WINDOW = 60  # seconds
+
+ATTEMPT_WINDOW = 60  
 ATTEMPT_THRESHOLD = 10
 _attempts: dict[str, deque] = {}
 _attempts_lock = threading.Lock()
 _last_alert: dict[str, float] = {}
-
-# System throttle flag
+# Throttle Flag
 THROTTLE_EVT = threading.Event()
 
 def _get_lock(file_path: str) -> threading.Lock:
@@ -79,7 +73,7 @@ def record_attempt(ip: str, category: str):
         if dq is None:
             dq = deque()
             _attempts[ip] = dq
-        # prune
+        
         cutoff = now - ATTEMPT_WINDOW
         while dq and dq[0] < cutoff:
             dq.popleft()
@@ -87,7 +81,7 @@ def record_attempt(ip: str, category: str):
         count = len(dq)
         if count > ATTEMPT_THRESHOLD:
             last = _last_alert.get(ip, 0)
-            if now - last > 15:  # avoid spamming alerts
+            if now - last > 15: 
                 _last_alert[ip] = now
                 write_csv(
                     ALERTS_CSV,
@@ -97,10 +91,10 @@ def record_attempt(ip: str, category: str):
                 print(f"[ALERT] Brute-force suspected from {ip}: {count} attempts/60s ({category})")
 
 
-# ----- HTTP Honeypot -----
+# HTTP Honeypot
 from http.server import BaseHTTPRequestHandler
 try:
-    # Python 3.7+
+    
     from http.server import ThreadingHTTPServer as _HTTPServer
 except Exception:
     from http.server import HTTPServer
@@ -149,12 +143,11 @@ class HPHandler(BaseHTTPRequestHandler):
         )
 
     def do_GET(self):
-        # ----- NEW DEBUG LINE -----
-        # This will print to Terminal 1 *before* anything else happens.
-        print(f"\n[RAW REQUEST] Received GET request. Full Path: '{self.path}'")
-        # ----- END NEW DEBUG LINE -----
+        # New Debug
+                print(f"\n[RAW REQUEST] Received GET request. Full Path: '{self.path}'")
+        # End of Debug Line
 
-        # ----- RL AGENT HOOK -----
+        # RL Agent Hook
         if rl_honeypot:
             try:
                 event_type = 'http_request'
@@ -166,7 +159,7 @@ class HPHandler(BaseHTTPRequestHandler):
                 }
                 response = rl_honeypot.process_event(event_type, ip, data)
                 
-                # Act on agent's decision
+                # work on agent decision
                 if response.get('action') == 'block':
                     self.send_error(403, "Forbidden")
                     return
@@ -176,7 +169,7 @@ class HPHandler(BaseHTTPRequestHandler):
                     time.sleep(response.get('delay'))
             except Exception as e:
                 print(f"[RL-HOOK-ERR] {e}")
-        # ----- END RL HOOK -----
+        # end of RL Hook
         
         self._log_http("GET")
         path = self.path.split("?")[0]
@@ -187,12 +180,12 @@ class HPHandler(BaseHTTPRequestHandler):
             self.wfile.write(LOGIN_PAGE.encode("utf-8"))
             return
         if path == "/favicon.ico":
-            # Reduce browser noise: respond with no content
+            
             self.send_response(204)
             self.send_header("Content-Type", "image/x-icon")
             self.end_headers()
             return
-        # 404 for everything else
+        
         body = f"<html><body><h1>404 Not Found</h1><p>{path} not found.</p></body></html>"
         self.send_response(404)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -210,7 +203,7 @@ class HPHandler(BaseHTTPRequestHandler):
         username = params.get('username', [''])[0]
         password = params.get('password', [''])[0]
 
-        # ----- RL AGENT HOOK -----
+        # RL Agent Hook
         if rl_honeypot:
             try:
                 event_type = 'http_request'
@@ -227,7 +220,7 @@ class HPHandler(BaseHTTPRequestHandler):
 
                 response = rl_honeypot.process_event(event_type, ip, data)
                 
-                # Act on agent's decision
+                # Works on Agent's decision
                 if response.get('action') == 'block':
                     self.send_error(403, "Forbidden")
                     return
@@ -237,10 +230,10 @@ class HPHandler(BaseHTTPRequestHandler):
                     time.sleep(response.get('delay'))
             except Exception as e:
                 print(f"[RL-HOOK-ERR] {e}")
-        # ----- END RL HOOK -----
+        # End of RL hook
 
         self._log_http("POST")
-        # Log login attempts only for /login
+        
         if self.path.startswith('/login'):
             ua = self.headers.get('User-Agent', '')
             write_csv(
@@ -253,7 +246,7 @@ class HPHandler(BaseHTTPRequestHandler):
             self.send_header("Location", "/")
             self.end_headers()
             return
-        # 404 for other POST targets
+        
         body404 = f"<html><body><h1>404 Not Found</h1><p>{self.path} not found.</p></body></html>"
         self.send_response(404)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -265,7 +258,7 @@ class HPHandler(BaseHTTPRequestHandler):
             pass
 
     def log_message(self, format, *args):
-        # Silence default console logging
+        
         pass
 
 
@@ -274,7 +267,7 @@ def run_http_server():
     print(f"[HTTP] Listening on {BIND_IP}:{HTTP_PORT}")
     httpd.serve_forever()
 
-# ----- TCP Listener Honeypot -----
+# TCP Listener Honeypot
 
 
 def recv_line(sock: socket.socket, timeout: float = 3.0, maxlen: int = 512) -> str:
@@ -361,7 +354,7 @@ def tcp_listener(port: int, stop_evt: threading.Event):
         except Exception:
             break
             
-        # ----- RL AGENT HOOK -----
+        # RL Agent Hook
         if rl_honeypot:
             try:
                 ip = addr[0]
@@ -371,15 +364,15 @@ def tcp_listener(port: int, stop_evt: threading.Event):
                 response = rl_honeypot.process_event(event_type, ip, data)
                 
                 if response.get('action') == 'block':
-                    conn.close() # Just close the connection
-                    continue # Go back to s.accept()
+                    conn.close()
+                    continue 
                 if response.get('action') == 'tarpit':
                     time.sleep(response.get('delay', 10.0))
                 elif response.get('delay', 0) > 0:
                     time.sleep(response.get('delay'))
             except Exception as e:
                 print(f"[RL-HOOK-ERR] {e}")
-        # ----- END RL HOOK -----
+        # End RL Hook
         
         try:
             # Log connect
@@ -389,7 +382,7 @@ def tcp_listener(port: int, stop_evt: threading.Event):
                 [now_iso(), addr[0], addr[1], port]
             )
             record_attempt(addr[0], 'tcp_connect')
-            # Minimal state machines for common ports
+           
             conn.settimeout(3.0)
             if port == 21:
                 ftp_session(conn, addr)
@@ -413,7 +406,7 @@ def tcp_listener(port: int, stop_evt: threading.Event):
         pass
 
 
-# ----- ICMP Echo Sniffer (requires scapy + Npcap) -----
+# ICMP Echo Sniffer
 
 def run_icmp_sniffer():
     try:
@@ -446,11 +439,11 @@ def run_icmp_sniffer():
         print(f"[ICMP] Sniffer stopped: {e}")
 
 
-# ----- System Monitor -----
+# System Monitor
 
 def system_monitor(stop_evt: threading.Event, max_threads: int = 200, cpu_threshold: int = 85):
     try:
-        import psutil  # type: ignore
+        import psutil  
     except Exception:
         psutil = None
     warned = False
@@ -475,7 +468,7 @@ def system_monitor(stop_evt: threading.Event, max_threads: int = 200, cpu_thresh
         time.sleep(5)
 
 
-# ----- Reporting -----
+# Reporting
 
 def _summarize_csv(file_path: str, ip_index: int | None = 1):
     total = 0
@@ -485,7 +478,7 @@ def _summarize_csv(file_path: str, ip_index: int | None = 1):
     try:
         with open(file_path, newline="", encoding="utf-8") as f:
             r = csv.reader(f)
-            next(r, None)  # header
+            next(r, None)  
             for row in r:
                 total += 1
                 if ip_index is not None and len(row) > ip_index:
@@ -507,7 +500,7 @@ def _summarize_tcp_ports(file_path: str):
             for row in r:
                 total += 1
                 if len(row) > 3:
-                    port_counts[row[3]] += 1  # local_port
+                    port_counts[row[3]] += 1  
     except Exception:
         pass
     return total, port_counts
@@ -557,7 +550,7 @@ def print_report(start_epoch: float):
     print("===========================\n")
 
 
-# ----- Main -----
+# Main
 
 def main():
     stop_evt = threading.Event()
@@ -589,9 +582,10 @@ def main():
     except KeyboardInterrupt:
         print("\nStopping...")
         stop_evt.set()
-        # Threads are daemons; just exit after printing report
+        
         print_report(start_epoch)
 
 
 if __name__ == "__main__":
+
     main()
