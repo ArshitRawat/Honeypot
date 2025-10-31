@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""
-DDQN Agent for Honeypot - Adaptive Defense Learning System
-Learns optimal response strategies to different attack patterns
-"""
-
 import numpy as np
 import torch
 import torch.nn as nn
@@ -14,7 +9,6 @@ from datetime import datetime
 import json
 import os
 
-# Experience replay memory
 Experience = namedtuple('Experience', ['state', 'action', 'reward', 'next_state', 'done'])
 
 
@@ -23,8 +17,6 @@ class DuelingDQN(nn.Module):
     
     def __init__(self, state_dim, action_dim, hidden_dim=256):
         super(DuelingDQN, self).__init__()
-        
-        # Shared feature extraction layers
         self.feature = nn.Sequential(
             nn.Linear(state_dim, hidden_dim),
             nn.ReLU(),
@@ -33,15 +25,11 @@ class DuelingDQN(nn.Module):
             nn.ReLU(),
             nn.Dropout(0.2)
         )
-        
-        # Value stream
         self.value_stream = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim // 2),
             nn.ReLU(),
             nn.Linear(hidden_dim // 2, 1)
         )
-        
-        # Advantage stream
         self.advantage_stream = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim // 2),
             nn.ReLU(),
@@ -52,14 +40,11 @@ class DuelingDQN(nn.Module):
         features = self.feature(x)
         value = self.value_stream(features)
         advantage = self.advantage_stream(features)
-        
-        # Combine value and advantage using dueling architecture
         q_values = value + (advantage - advantage.mean(dim=1, keepdim=True))
         return q_values
 
 
 class PrioritizedReplayBuffer:
-    """Prioritized Experience Replay Buffer"""
     
     def __init__(self, capacity, alpha=0.6):
         self.capacity = capacity
@@ -89,8 +74,6 @@ class PrioritizedReplayBuffer:
         
         indices = np.random.choice(len(self.buffer), batch_size, p=probabilities, replace=False)
         samples = [self.buffer[idx] for idx in indices]
-        
-        # Importance sampling weights
         total = len(self.buffer)
         weights = (total * probabilities[indices]) ** (-beta)
         weights /= weights.max()
@@ -106,32 +89,22 @@ class PrioritizedReplayBuffer:
 
 
 class HoneypotState:
-    """Encodes honeypot state for RL agent"""
     
     @staticmethod
     def extract_features(attacker_profile, system_state, time_features):
-        """
-        Extract state features from honeypot environment
-        
-        attacker_profile: dict with attacker behavior stats
-        system_state: dict with current system metrics
-        time_features: dict with temporal information
-        """
         features = []
         
-        # Attacker behavior features (normalized)
         features.extend([
-            attacker_profile.get('request_rate', 0) / 100.0,  # requests per minute
+            attacker_profile.get('request_rate', 0) / 100.0, 
             attacker_profile.get('unique_paths', 0) / 50.0,
             attacker_profile.get('failed_logins', 0) / 20.0,
             attacker_profile.get('port_scans', 0) / 100.0,
             attacker_profile.get('payload_size_avg', 0) / 10000.0,
             float(attacker_profile.get('is_known_attacker', 0)),
             float(attacker_profile.get('suspicious_ua', 0)),
-            attacker_profile.get('session_duration', 0) / 3600.0,  # hours
+            attacker_profile.get('session_duration', 0) / 3600.0, 
         ])
         
-        # Attack pattern features
         features.extend([
             float(attacker_profile.get('sql_injection_attempts', 0) > 0),
             float(attacker_profile.get('xss_attempts', 0) > 0),
@@ -140,7 +113,6 @@ class HoneypotState:
             float(attacker_profile.get('credential_stuffing', 0)),
         ])
         
-        # System state features
         features.extend([
             system_state.get('cpu_usage', 0) / 100.0,
             system_state.get('memory_usage', 0) / 100.0,
@@ -149,7 +121,6 @@ class HoneypotState:
             float(system_state.get('under_attack', 0)),
         ])
         
-        # Temporal features
         features.extend([
             time_features.get('hour', 0) / 24.0,
             time_features.get('day_of_week', 0) / 7.0,
@@ -161,9 +132,6 @@ class HoneypotState:
 
 
 class HoneypotDDQNAgent:
-    """DDQN Agent for Honeypot Defense Strategy"""
-    
-    # Action space definition
     ACTIONS = {
         0: 'observe_silent',       # Silently log, minimal response
         1: 'engage_low',            # Basic interaction, collect more data
@@ -180,7 +148,6 @@ class HoneypotDDQNAgent:
         self.state_dim = state_dim
         self.action_dim = action_dim
         
-        # Hyperparameters
         self.config = config or {}
         self.gamma = self.config.get('gamma', 0.99)
         self.epsilon_start = self.config.get('epsilon_start', 1.0)
@@ -194,23 +161,14 @@ class HoneypotDDQNAgent:
         self.epsilon = self.epsilon_start
         self.steps = 0
         self.episode = 0
-        
-        # Device configuration
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        
-        # Networks
         self.policy_net = DuelingDQN(state_dim, action_dim).to(self.device)
         self.target_net = DuelingDQN(state_dim, action_dim).to(self.device)
         self.target_net.load_state_dict(self.policy_net.state_dict())
         self.target_net.eval()
         
-        # Optimizer
         self.optimizer = optim.Adam(self.policy_net.parameters(), lr=self.learning_rate)
-        
-        # Memory
         self.memory = PrioritizedReplayBuffer(self.memory_size)
-        
-        # Metrics
         self.metrics = {
             'episode_rewards': [],
             'episode_lengths': [],
@@ -220,7 +178,6 @@ class HoneypotDDQNAgent:
         }
         
     def select_action(self, state, eval_mode=False):
-        """Select action using epsilon-greedy policy"""
         if not eval_mode and random.random() < self.epsilon:
             action = random.randrange(self.action_dim)
         else:
@@ -233,35 +190,21 @@ class HoneypotDDQNAgent:
         return action
     
     def store_experience(self, state, action, reward, next_state, done):
-        """Store experience in replay buffer"""
         experience = Experience(state, action, reward, next_state, done)
         self.memory.push(experience)
         
     def calculate_reward(self, action, outcome):
-        """
-        Calculate reward based on action outcome
-        
-        outcome: dict with keys like:
-            - 'data_collected': amount of intel gathered
-            - 'attacker_time_wasted': time attacker spent
-            - 'system_load': impact on system resources
-            - 'detection_evasion': whether attacker detected honeypot
-            - 'attack_prevented': whether attack was neutralized
-        """
         reward = 0.0
         
-        # Positive rewards
         reward += outcome.get('data_collected', 0) * 10.0
         reward += outcome.get('attacker_time_wasted', 0) * 5.0
         reward += outcome.get('attack_prevented', 0) * 20.0
         reward += outcome.get('threat_intelligence', 0) * 15.0
-        
-        # Negative penalties
+  
         reward -= outcome.get('system_load', 0) * 3.0
-        reward -= outcome.get('detection_evasion', 0) * 50.0  # Bad if attacker detects honeypot
+        reward -= outcome.get('detection_evasion', 0) * 50.0
         reward -= outcome.get('resource_waste', 0) * 2.0
         
-        # Action-specific bonuses
         if action == 0 and outcome.get('stealth_maintained', 0):
             reward += 5.0
         elif action in [2, 3] and outcome.get('deception_successful', 0):
@@ -275,15 +218,11 @@ class HoneypotDDQNAgent:
         """Perform one training step"""
         if len(self.memory) < self.batch_size:
             return None
-            
-        # Sample from prioritized replay buffer
         beta = min(1.0, 0.4 + self.steps * (1.0 - 0.4) / 100000)
         samples, indices, weights = self.memory.sample(self.batch_size, beta)
         
         if samples is None:
             return None
-        
-        # Prepare batch
         batch = Experience(*zip(*samples))
         state_batch = torch.FloatTensor(np.array(batch.state)).to(self.device)
         action_batch = torch.LongTensor(batch.action).to(self.device)
@@ -291,11 +230,7 @@ class HoneypotDDQNAgent:
         next_state_batch = torch.FloatTensor(np.array(batch.next_state)).to(self.device)
         done_batch = torch.FloatTensor(batch.done).to(self.device)
         weights_batch = torch.FloatTensor(weights).to(self.device)
-        
-        # Compute Q(s,a) - current Q values
         current_q_values = self.policy_net(state_batch).gather(1, action_batch.unsqueeze(1))
-        
-        # Double DQN: use policy net to select actions, target net to evaluate
         with torch.no_grad():
             next_actions = self.policy_net(next_state_batch).max(1)[1].unsqueeze(1)
             next_q_values = self.target_net(next_state_batch).gather(1, next_actions).squeeze(1)
@@ -391,9 +326,6 @@ def train_agent(num_episodes=1000, checkpoint_dir='checkpoints'):
         agent.episode = episode
         episode_reward = 0
         episode_length = 0
-        
-        # Simulated environment - replace with actual honeypot integration
-        # Initial state
         state = HoneypotState.extract_features(
             attacker_profile={'request_rate': 10, 'failed_logins': 2},
             system_state={'cpu_usage': 20, 'memory_usage': 30},
@@ -402,11 +334,7 @@ def train_agent(num_episodes=1000, checkpoint_dir='checkpoints'):
         
         done = False
         while not done:
-            # Select action
             action = agent.select_action(state)
-            
-            # Simulate environment step (replace with actual honeypot interaction)
-            # In production, this would interface with your honeypot
             outcome = {
                 'data_collected': np.random.uniform(0, 1),
                 'attacker_time_wasted': np.random.uniform(0, 10),
@@ -415,34 +343,22 @@ def train_agent(num_episodes=1000, checkpoint_dir='checkpoints'):
             }
             
             reward = agent.calculate_reward(action, outcome)
-            
-            # Next state (simulated)
             next_state = state + np.random.randn(agent.state_dim) * 0.1
-            
-            # Episode termination (simulated)
             done = episode_length > 100 or np.random.random() < 0.01
-            
-            # Store experience
             agent.store_experience(state, action, reward, next_state, done)
-            
-            # Train
             loss = agent.train_step()
             
             state = next_state
             episode_reward += reward
             episode_length += 1
             agent.steps += 1
-            
-            # Update target network periodically
             if agent.steps % agent.target_update == 0:
                 agent.update_target_network()
         
-        # Episode complete
         agent.decay_epsilon()
         agent.metrics['episode_rewards'].append(episode_reward)
         agent.metrics['episode_lengths'].append(episode_length)
-        
-        # Logging and checkpointing
+
         if (episode + 1) % 10 == 0:
             agent.print_metrics()
         
